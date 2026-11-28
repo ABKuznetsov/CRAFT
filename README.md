@@ -14,6 +14,10 @@
 
 Run the installer as administrator. CRAFT is installed in `C:\Program Files\XRD Craft` and uses the shared `C:\ProgramData\Sci` environment for the scientific applications.
 
+**[Download `CRAFT_macOS_1.1.3.pkg` →](https://github.com/ABKuznetsov/CRAFT/releases/download/v1.1.3/CRAFT_macOS_1.1.3.pkg)**
+
+For macOS on Apple silicon. Open the package to install or update CRAFT in `/Applications`.
+
 **[Open the interactive presentation and visual guide →](https://abkuznetsov.github.io/CRAFT/)**
 
 ## See more than atoms
