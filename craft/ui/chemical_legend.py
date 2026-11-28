@@ -12,6 +12,23 @@ from vtkmodules.vtkRenderingFreeType import vtkFreeTypeTools
 from craft.ui.legend import chemical_caption_runs, compass_viewport, distinct_legend_entries
 
 
+def vacancy_legend_glyph() -> pv.PolyData:
+    """A filled cube icon with narrow seams between its three visible faces."""
+    vertices = np.asarray(((-.8,-.6,0),(.4,-.6,0),(.4,.6,0),(-.8,.6,0),
+                           (-.4,.9,0),(.8,.9,0),(.8,-.3,0)))
+    points = []
+    for face in ((0,1,2,3),(3,2,5,4),(1,6,5,2)):
+        quad = vertices[list(face)]
+        points.extend(quad.mean(axis=0) + .92 * (quad - quad.mean(axis=0)))
+    return pv.PolyData(np.asarray(points), faces=[4,0,1,2,3,4,4,5,6,7,4,8,9,10,11])
+
+
+def environment_legend_glyph() -> pv.PolyData:
+    """A square badge; its legend explicitly describes average ligand occupancy."""
+    return pv.PolyData(np.asarray(((-.4,-.4,0),(.4,-.4,0),(.4,.4,0),(-.4,.4,0))),
+                       faces=[4,0,1,2,3])
+
+
 def polyhedron_legend_glyph(points, faces) -> pv.PolyData | None:
     """Project supplied face edges for an icon; never reconstruct a hull."""
     if not faces or len(points) < 3:

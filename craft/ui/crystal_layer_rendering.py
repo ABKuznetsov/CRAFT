@@ -7,9 +7,11 @@ import pyvista as pv
 
 from craft.ui.render_batches import (
     CylinderInstance, SphereInstance, SurfaceInstance, build_cylinder_batch,
-    build_sphere_batch, build_surface_batch,
+    build_sphere_batch, build_surface_batch, group_spheres_by_material,
 )
-from craft.presentation.crystal_layers import displayed_crystal_layer, layer_member_hidden
+from craft.presentation.crystal_layers import (
+    displayed_crystal_layer, layer_member_hidden, visible_crystal_layer, crystal_layer_has_geometry,
+)
 
 
 def draw_crystal_layers(viewer) -> None:
@@ -34,12 +36,19 @@ def draw_crystal_layers(viewer) -> None:
         style = styles.get(layer.key)
         if style is None or not style.visible:
             continue
+        layer = visible_crystal_layer(layer, style, viewer)
+        if not crystal_layer_has_geometry(layer, style):
+            continue
         layer = displayed_crystal_layer(layer, styles, getattr(getattr(viewer, "structure", None), "cell", None))
         draw_layers.append((index, layer, style))
 
     def polyhedron_key(polyhedron):
+        # The same centre/orbit can have independently selected inner and
+        # extended shells. Only identical native geometry is a recolouring.
         return (polyhedron.polyhedron_orbit_id,
-                tuple(round(value, 7) for value in polyhedron.center))
+                tuple(round(value, 7) for value in polyhedron.center),
+                tuple(sorted(tuple(round(value, 7) for value in point)
+                             for point in polyhedron.points)))
 
     def segment_key(segment):
         endpoints = tuple(tuple(round(value, 7) for value in point) for point in segment)
@@ -78,14 +87,16 @@ def draw_crystal_layers(viewer) -> None:
             if segment_owner.get(segment_key(segment), index) == index
         )
         if layer.atoms:
-            atom_groups = {}
+            atom_items, occupancies = [], []
             for point, site in layer.atoms:
                 if site in getattr(viewer, "hidden_atom_orbit_ids", ()):
                     continue
                 color = viewer.atom_orbit_colors.get(site, style.color)
-                atom_groups.setdefault(color, []).append(SphereInstance(point, .18 * viewer.atom_scale, index))
-            for color, instances in atom_groups.items():
+                viewer._append_native_sphere(atom_items, occupancies, color,
+                    SphereInstance(point, .18 * viewer.atom_scale, index), compositions.get(site, ()), site)
+            for color, instances in group_spheres_by_material(atom_items).items():
                 add_mesh(build_sphere_batch(instances, "medium"), index, color, smooth_shading=True)
+            viewer._add_occupancy_spheres(occupancies, "medium", pick_kind=PICK_CRYSTAL_LAYER)
             continue
         elif style.representation in {"polyhedra", "edges"}:
             surfaces = []
@@ -114,7 +125,7 @@ def draw_crystal_layers(viewer) -> None:
         # central atoms as part of the same foreground layer, including units
         # whose ring image crosses the displayed cell boundary.
         if displayed_polyhedra and (layer.priority >= 2 or style.representation == "polyhedra"):
-            groups = {}
+            atom_items, occupancies = [], []
             seen = set()
             for poly in displayed_polyhedra:
                 key = (poly.center, poly.center_site_id)
@@ -126,11 +137,12 @@ def draw_crystal_layers(viewer) -> None:
                 color = viewer.atom_orbit_colors.get(
                     poly.center_site_id, row.default_color if row is not None else style.color,
                 )
-                groups.setdefault(color, []).append(SphereInstance(
+                viewer._append_native_sphere(atom_items, occupancies, color, SphereInstance(
                     poly.center,
                     _composition_display_radius(compositions[poly.center_site_id], viewer.radius_model, len(poly.points))
                     * viewer.atom_scale,
                     index,
-                ))
-            for color, instances in groups.items():
+                ), compositions[poly.center_site_id], poly.center_site_id)
+            for color, instances in group_spheres_by_material(atom_items).items():
                 add_mesh(build_sphere_batch(instances, "medium"), index, color, smooth_shading=True)
+            viewer._add_occupancy_spheres(occupancies, "medium", pick_kind=PICK_CRYSTAL_LAYER)

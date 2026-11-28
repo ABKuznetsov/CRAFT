@@ -85,7 +85,7 @@ class StructureReportBuilder:
                         geometry_settings,
                     )
                     if table_id == "bond_lengths"
-                    else build_native_angle_table()
+                    else build_native_angle_table(self.inorganic_document)
                 )
             else:
                 table = (

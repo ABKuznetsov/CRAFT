@@ -520,6 +520,12 @@ class CrystalInteractor(QtInteractor):
 
     cif_files_dropped = Signal(object)
 
+    def close(self) -> None:
+        # macOS queues render_signal deliveries. Native window teardown can
+        # dispatch one before BasePlotter has cleared its render-window handle.
+        self._suppress_rendering = True
+        QtInteractor.close(self)
+
     @staticmethod
     def _dropped_cif_paths(event) -> tuple[str, ...]:
         return tuple(
@@ -602,6 +608,8 @@ class StructureViewer(QWidget):
         self.show_labels = False
         self.split_mixed_occupancies = True
         self.show_vacancy_sectors = True
+        self.topology_nodes = 'sites'
+        self.topology_node_scale = 1.75
         self.show_connector_labels = False
         self.show_legend = False
         self.show_polyhedron_spokes = True
@@ -638,6 +646,8 @@ class StructureViewer(QWidget):
         self.plotter.enable_parallel_projection()
         self.plotter.enable_anti_aliasing("ssaa")
         self.plotter.enable_depth_peeling(number_of_peels=8, occlusion_ratio=0.0)
+        from craft.ui.occupancy_glyphs import CameraFacingOccupancies
+        self._occupancy_glyphs = CameraFacingOccupancies()
         self._layout_drag = ViewLayoutDrag(self)
         self.plotter.setToolTip("Drag to rotate; double-click a structure, legend or compass to move it. Esc cancels.")
 
@@ -1048,7 +1058,9 @@ class StructureViewer(QWidget):
         if hasattr(self, "_layout_drag"):
             self._layout_drag.cancel()
         self._remove_polyhedron_legend()
+        self._occupancy_glyphs.clear()
         self.plotter.clear()
+        self._draw_vacancies()
         if getattr(self, "native_scene", None) is not None:
             if isinstance(self.native_scene, OrganicSceneData):
                 self._draw_native_organic(reset_camera)
@@ -1137,6 +1149,72 @@ class StructureViewer(QWidget):
                 self.plotter.camera.zoom(1.22)
         self.plotter.render()
 
+    def _draw_vacancies(self) -> None:
+        from craft.core.vacancies import vacancy_instances
+        if self.structure is None or (self.level == HierarchyLevel.TOPOLOGY
+                                     and not isinstance(self.native_scene, InorganicSceneData)):
+            return
+        scene = self.native_scene if self.native_scene is not None else self.scene
+        bounds = getattr(scene, "bounds", ((0., 1.),) * 3)
+        instances = vacancy_instances(self.structure, self, bounds)
+        groups = {}
+        for index, instance in enumerate(instances):
+            marker = instance.marker
+            cube = pv.Cube(x_length=marker.size, y_length=marker.size, z_length=marker.size)
+            groups.setdefault(marker.color, []).append(SurfaceInstance(cube, instance.cartesian, index))
+        for color, items in groups.items():
+            self.plotter.add_mesh(build_surface_batch(items), color=color, style="surface",
+                                  show_edges=True, edge_color=_shade(color, .5),
+                                  line_width=1.8, opacity=1., smooth_shading=False,
+                                  lighting=True, pickable=False, name=f"vacancy:{color}")
+        if self.show_labels and instances:
+            self.plotter.add_point_labels(
+                [item.cartesian for item in instances], [item.marker.label for item in instances],
+                show_points=False, shape=None, font_size=12, always_visible=False,
+            )
+
+    def _append_native_sphere(self, items, occupancy_items, color, sphere, composition, site_id):
+        total = sum(weight for _, weight in composition)
+        vacancy = max(0., 1. - total)
+        if (composition and total > 1e-8 and self.split_mixed_occupancies and site_id not in self.atom_orbit_colors
+                and (len(composition) > 1 or (self.show_vacancy_sectors and vacancy > 1e-8))):
+            palette = {**ELEMENT_COLORS, **self.element_colors}
+            sectors = [(_rgb_tuple(palette.get(symbol, '#aab4c0')), weight)
+                       for symbol, weight in composition if weight > 1e-8]
+            if self.show_vacancy_sectors and vacancy > 1e-8:
+                sectors.append((_rgb_tuple(self.element_colors.get('__vacancy__', VACANCY_COLOR)), vacancy))
+            occupancy_items.append(OccupancySphereInstance(sphere.center, sphere.radius,
+                                                          sphere.source_index, tuple(sectors)))
+        else:
+            items.append((color, sphere))
+
+    def _add_occupancy_spheres(self, instances, detail, *, pick_kind=None, **options):
+        mesh = build_occupancy_sphere_batch(instances, detail)
+        if mesh is None:
+            return
+        if pick_kind is not None:
+            _tag_pick_kind(mesh, pick_kind)
+        actor = self.plotter.add_mesh(mesh, scalars='occupancy_rgb', rgb=True,
+                                      preference='cell', smooth_shading=True, **options)
+        self._occupancy_glyphs.watch(self.plotter.camera, actor.mapper.dataset, instances, detail)
+
+    def _add_environment_squares(self, markers):
+        """Annotate partial ligand occupancy without changing scientific nodes."""
+        if not markers or not self.show_vacancy_sectors:
+            return
+        points = np.repeat(np.asarray([center for center, _ in markers], dtype=float), 4, axis=0)
+        faces = np.column_stack((np.full(len(markers), 4), np.arange(len(points)).reshape(-1, 4)))
+        mesh = pv.PolyData(points, faces=faces.ravel())
+        actor = self.plotter.add_mesh(mesh, color=self.element_colors.get('__vacancy__', '#586172'),
+            lighting=False, show_edges=True, edge_color='white', line_width=1.4,
+            pickable=False, name='topology:partial-ligand-occupancy')
+        self._occupancy_glyphs.watch_squares(self.plotter.camera, actor.mapper.dataset, markers)
+
+    def closeEvent(self, event):
+        self._occupancy_glyphs.clear()
+        self.plotter.close()
+        super().closeEvent(event)
+
     def _draw_native_inorganic(self, reset_camera: bool) -> None:
         """Render CRiStMa-native display records without legacy structure access."""
         scene = self.native_scene
@@ -1144,17 +1222,21 @@ class StructureViewer(QWidget):
         if scene is None or presentation is None:
             return
         layers = _native_layer_plan(self)
+        from craft.presentation.crystal_layers import visible_crystal_layer, crystal_layer_has_geometry
+        styles = getattr(self, 'crystal_layers', {})
+        display_layers = tuple(visible_crystal_layer(layer,styles[layer.key],self)
+                               if layer.key in styles and styles[layer.key].visible
+                               else layer for layer in scene.crystal_layers)
         layer_mode = bool(getattr(self, "crystal_layers_enabled", False) and any(
-            self.crystal_layers.get(layer.key) is not None and self.crystal_layers[layer.key].visible
-            for layer in scene.crystal_layers
+            layer.key in styles and styles[layer.key].visible and crystal_layer_has_geometry(layer,styles[layer.key])
+            for layer in display_layers
         ))
         context_opacity = .25 if layer_mode else 1.0
-        display_layers = scene.crystal_layers
         if layer_mode:
             from craft.presentation.crystal_layers import displayed_crystal_layer
             display_layers = tuple(displayed_crystal_layer(
                 layer, self.crystal_layers, getattr(getattr(self, "structure", None), "cell", None),
-            ) for layer in scene.crystal_layers)
+            ) for layer in display_layers)
 
         if layers.topology:
             self._draw_native_topology(reset_camera)
@@ -1435,6 +1517,7 @@ class StructureViewer(QWidget):
             # Centres and ligands belong to the polyhedron representation,
             # independently of the optional all-atoms layer.
             vertex_items: list[tuple[str, SphereInstance]] = []
+            vertex_occupancies = []
             seen_vertices: set[tuple[float, float, float, str]] = set()
             for index, item in enumerate(scene.polyhedra):
                 if item not in visible_meshes:
@@ -1452,14 +1535,14 @@ class StructureViewer(QWidget):
                 if (center_key not in seen_vertices
                         and (item.center_atom_id, item.center_translation) in visible_atom_lookup):
                     seen_vertices.add(center_key)
-                    vertex_items.append((center_color, SphereInstance(
+                    self._append_native_sphere(vertex_items, vertex_occupancies, center_color, SphereInstance(
                         tuple(float(value) for value in origin),
                         _composition_display_radius(
                             center.composition, self.radius_model,
                             getattr(poly_rows.get(item.polyhedron_orbit_id), "coordination_number", None),
                         ) * self.atom_scale,
                         index,
-                    )))
+                    ), center.composition, center.source_site_id)
                 for vertex_index, local_vertex in enumerate(item.local_vertices):
                     point = origin + np.asarray(local_vertex, dtype=float)
                     site_id = (
@@ -1481,19 +1564,19 @@ class StructureViewer(QWidget):
                         site_id,
                         row.default_color if row is not None else _composition_color(composition),
                     )
-                    vertex_items.append((
+                    self._append_native_sphere(vertex_items, vertex_occupancies,
                         color,
                         SphereInstance(
                             tuple(float(value) for value in point),
                             _composition_display_radius(composition, self.radius_model)
                             * self.atom_scale,
                             index,
-                        ),
-                    ))
+                        ), composition, site_id)
             for color, instances in group_spheres_by_material(vertex_items).items():
                 mesh = build_sphere_batch(instances, detail)
                 if mesh is not None:
                     self.plotter.add_mesh(mesh, color=color, smooth_shading=True, opacity=context_opacity)
+            self._add_occupancy_spheres(vertex_occupancies, detail, opacity=context_opacity)
 
         for index, fragment in enumerate(scene.block_fragments):
             if fragment not in visible_fragments:
@@ -1563,6 +1646,7 @@ class StructureViewer(QWidget):
 
         if layers.atoms:
             groups: dict[str, list[SphereInstance]] = {}
+            atom_items, atom_occupancies = [], []
             center_coordination = {
                 (item.center_atom_id, item.center_translation): (
                     getattr(poly_rows.get(item.polyhedron_orbit_id), "coordination_number", None)
@@ -1577,7 +1661,7 @@ class StructureViewer(QWidget):
                     atom.source_site_id,
                     row.default_color if row is not None else "#aab4c0",
                 )
-                groups.setdefault(color, []).append(SphereInstance(
+                self._append_native_sphere(atom_items, atom_occupancies, color, SphereInstance(
                     atom.cartesian,
                     _composition_display_radius(
                         atom.composition,
@@ -1585,13 +1669,15 @@ class StructureViewer(QWidget):
                         center_coordination.get((atom.atom_id, atom.cell_translation)),
                     ) * self.atom_scale,
                     index,
-                ))
+                ), atom.composition, atom.source_site_id)
+            groups = group_spheres_by_material(atom_items)
             detail = detail_level_for_atom_count(len(atoms))
             for color, instances in groups.items():
                 mesh = build_sphere_batch(instances, detail)
                 if mesh is not None:
                     _tag_pick_kind(mesh, PICK_ATOM)
                     self.plotter.add_mesh(mesh, color=color, smooth_shading=True, opacity=context_opacity)
+            self._add_occupancy_spheres(atom_occupancies, detail, pick_kind=PICK_ATOM, opacity=context_opacity)
 
         if layer_mode:
             from craft.ui.crystal_layer_rendering import draw_crystal_layers
@@ -1640,6 +1726,13 @@ class StructureViewer(QWidget):
             legend_items = []
             legend_glyphs = {}
 
+            from craft.core.vacancies import vacancy_instances
+            from craft.ui.chemical_legend import vacancy_legend_glyph
+            for marker in dict.fromkeys(item.marker for item in vacancy_instances(self.structure, self, scene.bounds)):
+                item = (f"Vacancy {marker.label}", marker.color, f"vacancy:{marker.id}")
+                legend_items.append(item)
+                legend_glyphs[item] = vacancy_legend_glyph()
+
             def legend_item(label, color, identifier, points=(), faces=()):
                 item = (label, color, identifier)
                 legend_items.append(item)
@@ -1651,7 +1744,7 @@ class StructureViewer(QWidget):
             if layer_mode:
                 for layer_number, layer in enumerate(display_layers, 1):
                     style = self.crystal_layers.get(layer.key)
-                    if style is not None and style.visible:
+                    if style is not None and style.visible and crystal_layer_has_geometry(layer,style):
                         points, faces = [], []
                         for poly in layer.polyhedra[:1 if layer.priority >= 2 else 12]:
                             faces.extend(tuple(vertex + len(points) for vertex in face)
@@ -1739,6 +1832,11 @@ class StructureViewer(QWidget):
     def _draw_native_topology(self, reset_camera: bool) -> None:
         """Draw inorganic polyhedron connectivity in crystallographic space."""
 
+        if getattr(self, 'topology_nodes', 'polyhedra') == 'sites':
+            from craft.ui.site_topology_rendering import draw_site_topology
+            draw_site_topology(self, reset_camera)
+            return
+
         presentation = self.native_presentation
         scene = self.native_scene
         if presentation is None:
@@ -1778,13 +1876,13 @@ class StructureViewer(QWidget):
             )
 
         if self.show_cell:
-            for start, end in scene.unit_cell_edges:
+            for cell_index, (start, end) in enumerate(scene.unit_cell_edges):
                 self.plotter.add_mesh(
                     pv.Line(start, end),
                     color="#9aa5b1",
                     line_width=1.0,
                     opacity=0.46,
-                    name="native-topology:cell",
+                    name=f"native-topology:cell:{cell_index}",
                 )
 
         legend = []
@@ -1837,11 +1935,17 @@ class StructureViewer(QWidget):
             row.polyhedron_orbit_id: row
             for row in presentation.polyhedron_orbits
         }
+        occupancy_nodes = []
+        environment_markers = {}
+        node_radius = .30 * self.topology_node_scale
         for node_index, polyhedron_mesh in enumerate(polyhedra):
             center = centers.get(polyhedron_mesh.polyhedron_id)
             if center is None:
                 continue
             point = np.asarray(center, dtype=float)
+            from craft.presentation.site_topology import has_partial_ligands
+            if has_partial_ligands(polyhedron_mesh):
+                environment_markers[polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation] = (center,node_radius)
             polyhedron = polyhedron_rows.get(polyhedron_mesh.polyhedron_orbit_id)
             color = self.polyhedron_orbit_colors.get(
                 polyhedron_mesh.polyhedron_orbit_id,
@@ -1852,8 +1956,18 @@ class StructureViewer(QWidget):
                 if polyhedron is not None
                 else "coordination polyhedron"
             )
+            center_atom = atom_by_key.get((polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation))
+            composition = center_atom.composition if center_atom is not None else ()
+            if composition and (len(composition)>1 or sum(w for _,w in composition)<1-1e-8):
+                regular = []
+                StructureViewer._append_native_sphere(self, regular, occupancy_nodes, color,
+                    SphereInstance(tuple(point),node_radius,node_index), composition, center_atom.source_site_id)
+                if not regular:
+                    legend.append((node_label,color,node_label))
+                    label_points.append(tuple(point));label_text.append(node_label)
+                    continue
             mesh = pv.Sphere(
-                radius=0.22,
+                radius=node_radius,
                 center=point,
                 theta_resolution=24,
                 phi_resolution=24,
@@ -1871,6 +1985,9 @@ class StructureViewer(QWidget):
             legend.append((node_label, color, polyhedron.label.split(" — ", 1)[0] if polyhedron is not None else node_label))
             label_points.append(tuple(float(value) for value in point))
             label_text.append(polyhedron.label if polyhedron is not None else node_label)
+        if occupancy_nodes:
+            self._add_occupancy_spheres(occupancy_nodes, 'high', pick_kind=PICK_NET_NODE)
+        self._add_environment_squares(tuple(environment_markers.values()))
         if getattr(self, "show_labels", False):
             self.plotter.add_point_labels(
                 label_points,
@@ -1882,8 +1999,13 @@ class StructureViewer(QWidget):
                 always_visible=True,
             )
         if self.show_legend and legend:
-            from craft.ui.chemical_legend import draw_chemical_legend
-            draw_chemical_legend(self, legend)
+            from craft.ui.chemical_legend import draw_chemical_legend, environment_legend_glyph
+            glyphs = {}
+            if environment_markers and self.show_vacancy_sectors:
+                item = ('Partial ligand occupancy', self.element_colors.get('__vacancy__', '#586172'), 'ligand-occupancy')
+                legend.append(item)
+                glyphs[item] = environment_legend_glyph()
+            draw_chemical_legend(self, legend, glyphs)
         if self.show_axes:
             self.plotter.add_axes(
                 viewport=compass_viewport(self),
@@ -2145,6 +2267,9 @@ class StructureViewer(QWidget):
             HierarchyLevel.STRUCTURAL_UNITS: "unit",
             HierarchyLevel.RIGID_BLOCKS: "block",
         }.get(self.level, "polyhedron")
+        if (self.level == HierarchyLevel.TOPOLOGY and self.topology_nodes == 'sites'
+                and isinstance(self.native_scene, InorganicSceneData) and not self.edit_target_kind):
+            requested = 'atom'
         resolved = picked_scene_object(
             picked, self.hierarchy, self.scene, requested
         )
@@ -2717,14 +2842,14 @@ class StructureViewer(QWidget):
             ):
                 sectors = [
                     (
-                        _rgb_tuple(ELEMENT_COLORS.get(component.element, "#aab4c0")),
+                        _rgb_tuple(self.element_colors.get(component.element, ELEMENT_COLORS.get(component.element, "#aab4c0"))),
                         component.occupancy,
                     )
                     for component in atom.site.components
                     if component.occupancy > 1e-8
                 ]
                 if self.show_vacancy_sectors and atom.site.vacancy_fraction > 1e-8:
-                    sectors.append((_rgb_tuple(VACANCY_COLOR), atom.site.vacancy_fraction))
+                    sectors.append((_rgb_tuple(self.element_colors.get('__vacancy__', VACANCY_COLOR)), atom.site.vacancy_fraction))
                 occupancy_items.append(
                     OccupancySphereInstance(
                         atom.cartesian,
@@ -2756,21 +2881,14 @@ class StructureViewer(QWidget):
                 specular=0.58,
                 specular_power=30,
             )
-        occupancy_batch = build_occupancy_sphere_batch(occupancy_items, detail)
-        if occupancy_batch is not None:
-            _tag_pick_kind(occupancy_batch, PICK_ATOM)
-            self.plotter.add_mesh(
-                occupancy_batch,
-                scalars="occupancy_rgb",
-                rgb=True,
-                preference="cell",
-                smooth_shading=True,
+        self._add_occupancy_spheres(
+                occupancy_items, detail, pick_kind=PICK_ATOM,
                 interpolation="phong",
                 ambient=0.08,
                 diffuse=0.80,
                 specular=0.58,
                 specular_power=30,
-            )
+        )
         if outline_items:
             outline_batch = build_sphere_batch(outline_items, detail)
             if outline_batch is not None:

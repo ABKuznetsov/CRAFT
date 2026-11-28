@@ -79,7 +79,8 @@ def set_layer_visibility(document, key, visible, ancestor_keys=()):
         if saved is None:
             visual.crystal_layers[key] = replace(visual.crystal_layers[key], color=effective.color)
         if option.kind == "atom":
-            visual.hidden_atom_orbit_ids.discard(option.site_id)
+            from craft.presentation.atom_state import set_atom_visibility
+            set_atom_visibility(document, option.site_id, True)
         visual.hidden_polyhedron_orbit_ids.difference_update(option.polyhedron_orbit_ids)
     elif saved is not None:
         visual.crystal_layers[key] = replace(saved, visible=False)

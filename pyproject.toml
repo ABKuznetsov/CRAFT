@@ -1,6 +1,6 @@
 [project]
 name = "craft"
-version = "1.1.2"
+version = "1.1.3"
 description = "Crystal mechanics and structural degrees-of-freedom viewer for XRD, Raman and ThermoXRD."
 requires-python = ">=3.11,<3.13"
 dependencies = [

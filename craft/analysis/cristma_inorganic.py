@@ -108,7 +108,7 @@ class NativeInorganicSettings:
             "class_ring_policy": self.class_ring_policy.get_config(),
             "class_subsystem": f"craft.native_class_subsystems:{self.class_subsystem_revision}",
             "polyhedron_sharing": sharing_capability(),
-            "coordination_boundaries": "craft.native_coordination_boundaries:1",
+            "coordination_boundaries": "craft.native_coordination_boundaries:2",
             "anion_attachment": "craft.native_anion_attachment:1",
         }
 
@@ -142,7 +142,7 @@ class NativeInorganicSnapshot:
     rings: RingAnalysisResult | None = None
     classification: InorganicClassification | None = None
     tool_id: str = "craft.cristma_inorganic"
-    tool_version: str = "14"
+    tool_version: str = "15"
 
 
 def iter_analyze_inorganic(

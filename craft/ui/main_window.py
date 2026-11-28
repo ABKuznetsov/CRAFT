@@ -138,7 +138,7 @@ from craft.ui.structure_load_requests import (
 from craft.ui.viewer import StructureViewer
 from craft.ui.workspace_stack import WorkspaceStack
 from craft.ui.viewer_state import read_viewer_state, clear_viewer_document
-from craft.ui.project_view import capture_project_view, restore_project_camera, restore_project_controls
+from craft.ui.project_view import capture_project_view, capture_project_workspace, restore_project_camera, restore_project_controls
 from craft.knowledge.resolve import (
     remove_overlay,
     resolve_interpretation,
@@ -460,6 +460,18 @@ class MainWindow(QMainWindow):
             self.representation_combo.addItem(label, level.value)
         self.representation_combo.currentIndexChanged.connect(self._representation_changed)
         general_form.addRow("Hierarchy level", self.representation_combo)
+        self.topology_node_combo = QComboBox()
+        self.topology_node_combo.addItem('Atomic positions', 'sites')
+        self.topology_node_combo.addItem('Polyhedron centres', 'polyhedra')
+        self.topology_node_combo.setToolTip('Atomic positions retain mixed and partial occupancies. Vacancy markers do not create chemical bonds.')
+        self.topology_node_combo.currentIndexChanged.connect(self._visualization_changed)
+        general_form.addRow('Topology nodes', self.topology_node_combo)
+        self.topology_node_size_slider = QSlider(Qt.Orientation.Horizontal)
+        self.topology_node_size_slider.setRange(25, 400)
+        self.topology_node_size_slider.setValue(175)
+        self.topology_node_size_slider.setToolTip('Topology node size: independent of atom radii in the structure view.')
+        self.topology_node_size_slider.valueChanged.connect(self._visualization_changed)
+        general_form.addRow('Topology node size', self.topology_node_size_slider)
         self.color_combo = QComboBox()
         self.color_combo.addItems(("Automatic", "Element", "Structural block", "Mechanical block", "Distortion"))
         self.color_combo.currentTextChanged.connect(self._visualization_changed)
@@ -816,6 +828,7 @@ class MainWindow(QMainWindow):
         self._menu_action(view_menu, "Fullscreen", self._toggle_fullscreen, "Ctrl+Shift+F")
 
         self._menu_action(structure_menu, "Supercell…", self._show_cell_settings)
+        self._menu_action(structure_menu, "Add vacancy…", self._add_vacancy)
         for label in ("Wrap Atoms", "Primitive Cell", "Conventional Cell", "Expand Coordination"):
             self._menu_action(structure_menu, label, enabled=False)
         self._menu_action(structure_menu, "Recalculate Polyhedra", self._rebuild_hierarchy)
@@ -1060,6 +1073,15 @@ class MainWindow(QMainWindow):
         MainWindow._close_comparison_requests(self)
         MainWindow._close_structure_load_requests(self)
         self.morphology_workspace.close_requests()
+        from pyvistaqt import QtInteractor
+        # Hidden morphology/comparison views also own render timers. Stop all
+        # of them before closing any native window can dispatch queued signals.
+        for plotter in self.findChildren(QtInteractor):
+            plotter._suppress_rendering = True
+            plotter.render_timer.stop()
+        for viewer in self.findChildren(StructureViewer):
+            viewer.close()
+        self.morphology_workspace.viewer.close()
         super().closeEvent(event)
 
     def _camera(self, direction: str) -> None:
@@ -1170,7 +1192,7 @@ class MainWindow(QMainWindow):
                 path = path.with_name(path.name + PROJECT_SUFFIX)
         try:
             save_project(path, self.collection, self.active_document_id,
-                         view_settings=capture_project_view(self))
+                         view_settings=capture_project_workspace(self))
         except Exception as error:
             QMessageBox.critical(self, "Cannot save CRAFT project", str(error))
             return
@@ -1184,6 +1206,7 @@ class MainWindow(QMainWindow):
         self.sites_panel.set_document(None)
         self.object_tree.clear()
         self.collection = project.collection
+        self._document_views = project.view_settings.get('document_views', {}).copy()
         self.active_document_id = None
         self._active_comparison_signature = None
         self._active_comparison_bundle = None
@@ -1767,6 +1790,14 @@ class MainWindow(QMainWindow):
         document = self.collection.documents.get(document_id)
         if document is None:
             return
+        if not hasattr(self, '_document_views'):
+            self._document_views = {}
+        if self.active_document_id in self.collection.documents:
+            self._document_views[self.active_document_id] = capture_project_view(self)
+        saved_view = self._document_views.get(document_id)
+        if saved_view is not None:
+            restore_project_controls(self, saved_view)
+            self._visualization_changed(redraw=False)
         MainWindow._discard_scene_selection(self)
         self.active_document_id = document_id
         self.structure = document.legacy_projection
@@ -1778,6 +1809,8 @@ class MainWindow(QMainWindow):
             update_actions()
         self._rebuild_scene(reset_camera=True)
         self._refresh_models()
+        if saved_view is not None:
+            restore_project_camera(self, saved_view)
         if self.comparison_mode_stack.currentWidget() is self.morphology_workspace:
             self.morphology_workspace.set_document(document)
 
@@ -2897,8 +2930,18 @@ class MainWindow(QMainWindow):
             selected is not None and selected[0] in {"atom", "polyhedron", "unit", "block", "crystal_layer", "crystal_layer_group"}
         )
         menu.addSeparator()
+        menu.addAction("Add vacancy…", self._add_vacancy).setEnabled(self.active_document_id is not None)
         menu.addAction("Restore all", self._restore_scene)
         menu.exec(global_position)
+
+    def _add_vacancy(self) -> None:
+        document = self.collection.documents.get(self.active_document_id or "")
+        if document is None:
+            self.statusBar().showMessage("Open a structure before adding a vacancy")
+            return
+        self.sites_panel.set_document(document)
+        self.sites_panel.set_category("vacancies")
+        self.sites_panel.vacancy_table.add_marker()
 
     def _change_picked_color(self) -> None:
         selected = getattr(self, "_picked_scene_object", None)
@@ -2971,6 +3014,7 @@ class MainWindow(QMainWindow):
                     key: replace(style, visible=(key in keys))
                     for key, style in document.visual.crystal_layers.items()
                 }
+                document.visual.crystal_layers_enabled = True
                 self.viewer.apply_visual_state(document.visual, redraw=True)
                 MainWindow._sync_layer_controls(self, document)
             return
@@ -3063,6 +3107,11 @@ class MainWindow(QMainWindow):
         document = self.collection.documents.get(self.active_document_id or "")
         if document is None:
             return
+        if getattr(self.sites_panel, "_category", None) == "vacancies":
+            item = self.object_tree.find_object(document.id, "category", "vacancies")
+            if item is not None:
+                item.setText(0, f"Vacancies ({len(document.visual.vacancy_markers)})")
+                item.setData(0, self.object_tree.SearchTextRole, item.text(0))
         MainWindow._sync_layer_controls(self, document)
         if getattr(self.sites_panel, "_category", None) == "hierarchy_scope":
             self._rebuild_scene(reset_camera=False)
@@ -3264,6 +3313,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("BFDH morphology workspace")
 
     def _visualization_changed(self, _value=None, *, redraw: bool = True) -> None:
+        self.viewer.topology_nodes = self.topology_node_combo.currentData()
+        self.viewer.topology_node_scale = self.topology_node_size_slider.value() / 100.
         self.viewer.set_render_style(self.render_style_combo.currentText())
         self.viewer.radius_model = self.radius_combo.currentData()
         self.viewer.show_cell = self.cell_check.isChecked()

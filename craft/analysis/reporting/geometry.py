@@ -14,6 +14,7 @@ from craft.analysis.reporting.model import (
 )
 from craft.core.model import CrystalStructure
 from craft.core.measurement import MissingState, parse_cif_number
+from craft.core.source_data import CifSourceData
 
 if TYPE_CHECKING:
     from craft.core.document import StructureDocument
@@ -40,11 +41,11 @@ def _loop_value(loop, row: tuple[str, ...], tag: str, default: str = "") -> str:
         return default
 
 
-def _reported_bond_rows(structure: CrystalStructure) -> tuple[list[ReportRow], set[tuple[str, ...]]]:
+def _reported_bond_rows(source: CifSourceData) -> tuple[list[ReportRow], set[tuple[str, ...]]]:
     rows: list[ReportRow] = []
     keys: set[tuple[str, ...]] = set()
     required = "_geom_bond_atom_site_label_1"
-    for loop in structure.source_data.loops:
+    for loop in source.loops:
         if required not in loop.tags or "_geom_bond_distance" not in loop.tags:
             continue
         for index, source_row in enumerate(loop.rows, start=1):
@@ -75,7 +76,10 @@ def _reported_bond_rows(structure: CrystalStructure) -> tuple[list[ReportRow], s
                             Provenance.REPORTED,
                             source_name=measured.source_name,
                         ),
-                        "multiplicity": ReportCell(1, "1", Provenance.REPORTED),
+                        "multiplicity": ReportCell(
+                            None, "—", Provenance.UNAVAILABLE,
+                            warning="Bond multiplicity is not reported by this CIF row.",
+                        ),
                         "symmetry": _text(
                             f"{sym_first} / {sym_second}", Provenance.REPORTED
                         ),
@@ -96,7 +100,7 @@ def build_bond_table(
     # Legacy hierarchy objects are presentation projections, not an
     # authoritative geometry source.  Without a native CrIStMa result this
     # table may only reproduce geometry explicitly reported by the input file.
-    rows, _reported_keys = _reported_bond_rows(structure)
+    rows, _reported_keys = _reported_bond_rows(structure.source_data)
     return ReportTable(
         id="bond_lengths",
         title="Bond lengths",
@@ -134,43 +138,64 @@ def _native_symmetry_description(atom: object, translation: tuple[int, int, int]
     return f"{operation_id} + [{total[0]} {total[1]} {total[2]}]"
 
 
+def _native_source_data(document: StructureDocument | None) -> CifSourceData:
+    """Project the reader's parsed CIF block, without consulting display geometry."""
+    from cristma.io.cif.document import CifDocument
+    from craft.adapters.cristma import source_data_from_cif_document
+
+    source = getattr(getattr(document, "source", None), "source_document", None)
+    if not isinstance(source, CifDocument):
+        return CifSourceData()
+    block_name = document.structure.metadata.get("cif_block")
+    return source_data_from_cif_document(source, block_name=block_name)
+
+
+def _native_bond_report(rows, *, method, unavailable_reason="") -> ReportTable:
+    return ReportTable(
+        id="bond_lengths",
+        title="Bond lengths",
+        columns=(
+            ReportColumn("center", "Centre"),
+            ReportColumn("ligand", "Ligand"),
+            ReportColumn("distance", "Distance", "Å"),
+            ReportColumn("multiplicity", "Multiplicity", visible=False),
+            ReportColumn("symmetry", "Symmetry"),
+            ReportColumn("polyhedron", "Polyhedron", visible=False),
+        ),
+        rows=tuple(rows),
+        availability=Availability.AVAILABLE if rows else Availability.UNAVAILABLE,
+        unavailable_reason=unavailable_reason if not rows else "",
+        method=method,
+    )
+
+
 def build_native_bond_table(
     document: StructureDocument,
     settings: GeometrySettings,
 ) -> ReportTable:
-    """Project exact CrIStMa polyhedron incidences into report rows.
+    """Keep reported CIF geometry; otherwise project CrIStMa incidences.
 
     This function deliberately performs no neighbour search, distance
     calculation, symmetry grouping, or multiplicity inference.  It only
     formats immutable CrIStMa results for CRAFT's report workspace.
     """
 
-    # A native report must remain a pure presentation of the immutable
-    # CrIStMa result.  Reported CIF loops belong to the legacy projection and
-    # are intentionally not merged here: doing so would reintroduce a second
-    # scientific/source-data route beside the canonical structure.
+    # Source geometry comes from CrIStMa's parsed document, not the mutable
+    # legacy projection. Never attach its uncertainties to a computed distance
+    # by guessing which periodic contact it belongs to.
+    reported, _keys = _reported_bond_rows(_native_source_data(document))
+    if reported:
+        return _native_bond_report(reported, method=(
+            "Reported CIF bond lengths with their original standard uncertainties "
+            "and symmetry codes. These rows are not merged with calculated distances."
+        ))
     rows: list[ReportRow] = []
     slot = document.scientific.polyhedra
     result = getattr(slot, "result", None)
     if result is None:
-        return ReportTable(
-            id="bond_lengths",
-            title="Bond lengths",
-            columns=(
-                ReportColumn("center", "Centre"),
-                ReportColumn("ligand", "Ligand"),
-                ReportColumn("distance", "Distance", "Å"),
-                ReportColumn("multiplicity", "Multiplicity", visible=False),
-                ReportColumn("symmetry", "Symmetry"),
-                ReportColumn("polyhedron", "Polyhedron", visible=False),
-            ),
-            rows=tuple(rows),
-            availability=(Availability.AVAILABLE if rows else Availability.UNAVAILABLE),
-            unavailable_reason=(
-                "CrIStMa polyhedron geometry is not available yet."
-                if not rows
-                else ""
-            ),
+        return _native_bond_report(
+            rows,
+            unavailable_reason="No reported CIF bond lengths or CrIStMa polyhedron geometry are available yet.",
             method="CrIStMa polyhedron geometry is unavailable.",
         )
 
@@ -234,50 +259,20 @@ def build_native_bond_table(
                 )
             )
 
-    return ReportTable(
-        id="bond_lengths",
-        title="Bond lengths",
-        columns=(
-            ReportColumn("center", "Centre"),
-            ReportColumn("ligand", "Ligand"),
-            ReportColumn("distance", "Distance", "Å"),
-            ReportColumn("multiplicity", "Multiplicity", visible=False),
-            ReportColumn("symmetry", "Symmetry"),
-            ReportColumn("polyhedron", "Polyhedron", visible=False),
-        ),
-        rows=tuple(rows),
-        availability=Availability.AVAILABLE if rows else Availability.UNAVAILABLE,
-        unavailable_reason=(
-            "No CrIStMa polyhedron bond geometry is available."
-            if not rows
-            else ""
-        ),
+    return _native_bond_report(
+        rows,
+        unavailable_reason="No CrIStMa polyhedron bond geometry is available.",
         method=(
             "Calculated rows are direct projections of CrIStMa polyhedron "
-            "vertex distances and exact symmetry identifiers."
+            "vertex distances and exact symmetry identifiers. Standard uncertainties "
+            "are not supplied by this result."
         ),
     )
 
 
-def build_native_angle_table() -> ReportTable:
-    """Return an honest unavailable table until CrIStMa publishes angles."""
-
-    return ReportTable(
-        id="bond_angles",
-        title="Bond angles",
-        columns=(
-            ReportColumn("first", "Atom 1"),
-            ReportColumn("apex", "Apex"),
-            ReportColumn("second", "Atom 2"),
-            ReportColumn("angle", "Angle", "°"),
-            ReportColumn("kind", "Kind"),
-            ReportColumn("symmetry", "Symmetry"),
-        ),
-        rows=(),
-        availability=Availability.UNAVAILABLE,
-        unavailable_reason="CrIStMa does not publish bond-angle rows yet.",
-        method="No CRAFT-side angle reconstruction is performed.",
-    )
+def build_native_angle_table(document: StructureDocument | None = None) -> ReportTable:
+    """Display angles reported in the reader's source document, without recalculation."""
+    return _source_angle_table(_native_source_data(document))
 
 
 def build_angle_table(
@@ -285,8 +280,12 @@ def build_angle_table(
     hierarchy: HierarchyReport,
     settings: GeometrySettings,
 ) -> ReportTable:
+    return _source_angle_table(structure.source_data)
+
+
+def _source_angle_table(source: CifSourceData) -> ReportTable:
     rows: list[ReportRow] = []
-    for loop in structure.source_data.loops:
+    for loop in source.loops:
         if "_geom_angle_atom_site_label_1" not in loop.tags or "_geom_angle" not in loop.tags:
             continue
         for index, source_row in enumerate(loop.rows, start=1):

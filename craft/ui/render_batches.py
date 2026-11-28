@@ -194,7 +194,56 @@ def build_occupancy_sphere_batch(
     mesh = _assemble_polydata(parts)
     if mesh is not None:
         mesh.cell_data["occupancy_rgb"] = np.concatenate(colour_parts, axis=0)
+        valid = [(index, item) for index, item in enumerate(instances)
+                 if item.radius > 0 and item.sectors and sum(max(0., s[1]) for s in item.sectors) > 0]
+        mesh.cell_data['occupancy_instance'] = np.concatenate([
+            np.full(template.n_cells, index, dtype=np.int32) for index, _ in valid])
+        mesh.cell_data['occupancy_center'] = np.concatenate([
+            np.tile(item.center, (template.n_cells, 1)) for _, item in valid])
     return mesh
+
+
+def occupancy_sphere_colors(instances, detail, view_direction, view_up, camera_position=None,
+                            *, relative_centres=None, instance_indices=None, instance_cells=None):
+    """Colour sectors in the camera plane, leaving atom geometry untouched."""
+    centres = np.asarray(_unit_sphere(detail).cell_centers().points) if relative_centres is None else None
+    parts, cache = [], {}
+    result = None if relative_centres is None else np.empty((len(relative_centres),3), dtype=np.uint8)
+    for instance_index, instance in enumerate(instances):
+        if instance.radius <= 0 or not instance.sectors:
+            continue
+        fractions = np.asarray([max(0., value) for _, value in instance.sectors])
+        if fractions.sum() <= 0:
+            continue
+        normal = np.asarray(view_direction if camera_position is None
+                            else np.asarray(camera_position) - instance.center, dtype=float)
+        length = np.linalg.norm(normal)
+        if length <= 1e-12:
+            normal = np.asarray((0., 0., 1.))
+        else:
+            normal /= length
+        right = np.cross(np.asarray(view_up), normal)
+        if np.linalg.norm(right) <= 1e-12:
+            right = np.cross(np.eye(3)[np.argmin(np.abs(normal))], normal)
+        right /= np.linalg.norm(right)
+        up = np.cross(normal, right)
+        cell_indices = (None if result is None else instance_cells[instance_index]
+                        if instance_cells is not None else np.flatnonzero(instance_indices == instance_index))
+        directions = centres if cell_indices is None else relative_centres[cell_indices]
+        key = (instance.sectors, tuple(normal), tuple(up), instance_index if result is not None else None)
+        if key not in cache:
+            angles = np.mod(np.arctan2(directions @ up, directions @ right) + np.pi / 2, 2*np.pi)
+            boundaries = np.cumsum(fractions / fractions.sum()) * 2*np.pi
+            indices = np.minimum(np.searchsorted(boundaries, angles, side='right'), len(fractions)-1)
+            palette = np.asarray([color for color, _ in instance.sectors], dtype=np.uint8)
+            cache[key] = palette[indices]
+        if result is None:
+            parts.append(cache[key])
+        else:
+            result[cell_indices] = cache[key]
+    if result is not None:
+        return result
+    return np.concatenate(parts) if parts else np.empty((0, 3), dtype=np.uint8)
 
 
 def _rotation_from_z(direction: np.ndarray) -> np.ndarray:

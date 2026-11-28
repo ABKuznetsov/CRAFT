@@ -60,6 +60,38 @@ def layer_member_hidden(layer, style, polyhedron) -> bool:
                 and ring_unit_key(layer.key, polyhedron.unit_orbit_id) in style.hidden_member_orbit_ids))
 
 
+def visible_crystal_layer(layer, style, state) -> CrystalLayerGeometry:
+    """Apply the same constituent visibility to faces, topology and captions."""
+    hidden_orbits = getattr(state, 'hidden_polyhedron_orbit_ids', ())
+    hidden_atoms = getattr(state, 'hidden_atom_orbit_ids', ())
+    if not hidden_orbits and not style.hidden_member_orbit_ids and (not layer.atoms or not hidden_atoms):
+        return layer
+
+    def point_key(point):
+        return tuple(round(value, 7) for value in point)
+
+    polyhedra, hidden_centres = [], set()
+    for poly in layer.polyhedra:
+        if poly.polyhedron_orbit_id in hidden_orbits or layer_member_hidden(layer, style, poly):
+            hidden_centres.add(point_key(poly.center))
+        else:
+            polyhedra.append(poly)
+    return replace(layer,
+        polyhedra=tuple(polyhedra),
+        segments=(tuple((first, second) for first, second in layer.segments
+                        if point_key(first) not in hidden_centres and point_key(second) not in hidden_centres)
+                  if hidden_centres else layer.segments),
+        atoms=tuple((point, site) for point, site in layer.atoms if site not in hidden_atoms))
+
+
+def crystal_layer_has_geometry(layer, style) -> bool:
+    if layer.atoms:
+        return True
+    if style.representation == 'lines':
+        return bool(layer.segments)
+    return any(poly.faces for poly in layer.polyhedra)
+
+
 def displayed_crystal_layer(layer, styles, cell=None) -> CrystalLayerGeometry:
     """Apply a drawing-only shift, including a ring parent's shift for its units."""
     style = styles.get(layer.key)
@@ -525,6 +557,14 @@ def build_crystal_layers(document, scene) -> tuple[CrystalLayerGeometry, ...]:
     from cristma.crystallography import PeriodicSymmetryRelation
     boundaries = {b.key:b for group in classification.cation_groups for e in group.environments
                   for b in e.coordination_boundaries}
+    options_by_key = {option.key:option for option in options}
+    models_by_representation = {
+        key:dict(subsystem.representation.provenance).get('coordination_boundary')
+        for key,subsystem in subsystems.items()
+    }
+
+    def geometry_model(option):
+        return option.boundary_key or models_by_representation.get(option.representation_id)
 
     def visible_native_geometry(option,representation,allowed_units,priority):
         by_center = {u.representative_geometry.center_atom_ref.atom_id:u for u in representation.unit_orbits
@@ -538,7 +578,9 @@ def build_crystal_layers(document, scene) -> tuple[CrystalLayerGeometry, ...]:
         # this exact native component, rather than every copy of the same shell.
         members = set(option.polyhedron_orbit_ids)
         polyhedra = list(geometry.polyhedra)
-        for scoped in scoped_geometry.values():
+        for context_key, scoped in scoped_geometry.items():
+            if geometry_model(options_by_key[context_key]) != geometry_model(option):
+                continue
             polyhedra.extend(poly for poly in scoped.polyhedra
                              if poly.unit_orbit_id in allowed_units
                              and (not members or poly.polyhedron_orbit_id in members))
@@ -604,11 +646,9 @@ def build_crystal_layers(document, scene) -> tuple[CrystalLayerGeometry, ...]:
         # Selected witnesses may cross the display boundary. Keep their actual
         # native polyhedra in the parent context, so colour changes mark the
         # same objects rather than producing detached pieces of illustration.
-        model_key = dict(subsystems[option.representation_id].representation.provenance).get('coordination_boundary') if option.representation_id else None
+        model_key = geometry_model(option)
         for context_key,geometry in scoped_geometry.items():
-            context_option = next(o for o in options if o.key == context_key)
-            context_model = dict(subsystems[context_option.representation_id].representation.provenance).get('coordination_boundary')
-            if context_model != model_key:
+            if geometry_model(options_by_key[context_key]) != model_key:
                 continue
             polyhedra.extend(poly for poly in geometry.polyhedra if poly.polyhedron_orbit_id in members)
         polyhedra = list({(poly.center, poly.polyhedron_orbit_id): poly for poly in polyhedra}.values())

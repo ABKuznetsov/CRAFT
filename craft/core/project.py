@@ -22,6 +22,7 @@ from craft.core.document import StructureDocument, analyze_document
 from craft.core.reference_data_warmup import ensure_cristma_reference_data
 from craft.core.structure_source import LoadedStructure, StructureSourceContext
 from craft.core.visualization import CrystalLayerStyle, VisualizationState
+from craft.core.vacancies import VacancyMarker
 from craft.analysis.reporting.composer import (
     CameraStateRecord, FigureKind, FigureNarrative, LabelMode, ReportDraft,
     ReportFigure, ReportReference, SceneManifest,
@@ -63,7 +64,7 @@ def _state_types():
     for value in (VisualizationState(), CrystalLayerStyle("#000000"),
                   NativeInorganicSettings(), NativeOrganicSettings()):
         visit(value)
-    for cls in (CameraStateRecord, FigureKind, FigureNarrative, LabelMode, ReportDraft,
+    for cls in (VacancyMarker, CameraStateRecord, FigureKind, FigureNarrative, LabelMode, ReportDraft,
                 ReportFigure, ReportReference, SceneManifest):
         allowed[_type_name(cls)] = cls
     return allowed

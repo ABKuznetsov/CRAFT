@@ -86,12 +86,14 @@ def build_crystal_data_table(structure: CrystalStructure) -> ReportTable:
             )
         )
 
+    reported_volume = structure.source_data.numeric("_cell_volume", unit="Å³")
     rows.append(
         ReportRow(
             id="cell:volume",
             cells={
                 "parameter": _calculated_cell("V"),
-                "value": _calculated_cell(
+                "value": _reported_cell(reported_volume)
+                if reported_volume.state is MissingState.PRESENT else _calculated_cell(
                     structure.cell.volume,
                     f"{structure.cell.volume:.5f}",
                     method_id="unit-cell-determinant",

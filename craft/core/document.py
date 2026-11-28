@@ -211,7 +211,8 @@ class StructureDocument:
             id(getattr(getattr(self.scientific, name), "result", None))
             for name in INORGANIC_RESULT_SLOTS
         )
-        key = (self.canonical_structure_identity(), self.analysis_stage, *result_ids)
+        key = (self.canonical_structure_identity(), self.analysis_stage, *result_ids,
+               tuple(sorted(self.visual.element_colors.items())))
         cached = self._inorganic_presentation_cache
         if cached is not None and cached[0] == key:
             return cached[1]

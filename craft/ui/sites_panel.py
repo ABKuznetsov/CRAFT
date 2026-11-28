@@ -32,6 +32,7 @@ from craft.core.site_orbits import (
     site_orbits,
 )
 from craft.analysis.reporting import resolve_reference
+from craft.ui.vacancies import VacancyTable
 
 
 _SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
@@ -95,6 +96,8 @@ class SitesPanel(QWidget):
         layout.addWidget(self.topology_status)
         self.stack = QStackedWidget()
         self.atom_table = self._table(("Site", "Color", "Visible"))
+        self.vacancy_table = VacancyTable()
+        self.vacancy_table.state_changed.connect(self.state_changed)
         self.bond_table = self._table(("Bond", "Gradient", "Visible"))
         self.contact_table = self._table(
             ("Type", "Interaction", "Distance, Å", "Color", "Visible")
@@ -119,6 +122,7 @@ class SitesPanel(QWidget):
         self.report_figures_table = self._table(("Figure", "Kind", "State", "Include"))
         self.report_text_table = self._table(("Reference", "Target", "State"))
         self.tables = {
+            "vacancies": self.vacancy_table,
             "atoms": self.atom_table,
             "bonds": self.bond_table,
             "primary_contacts": self.contact_table,
@@ -320,9 +324,12 @@ class SitesPanel(QWidget):
         self.scope_back_button.setEnabled(any(index.isValid() for index in self._scope_history))
         self._scope_source = source
         self._document = document
+        self.vacancy_table.set_document(document)
         self._updating = True
         try:
             for table in self.tables.values():
+                if table is self.vacancy_table:
+                    continue
                 table.setRowCount(0)
             if document is None:
                 return
@@ -596,8 +603,11 @@ class SitesPanel(QWidget):
         elif kind == "block":
             from craft.presentation.block_state import set_block_visibility
             set_block_visibility(visual, self._document.inorganic_presentation(), identifier, visible)
+        elif kind == "atom":
+            from craft.presentation.atom_state import set_atom_visibility
+            set_atom_visibility(self._document, identifier, visible)
         else:
-            attribute = {"atom": "hidden_atom_orbit_ids", "polyhedron": "hidden_polyhedron_orbit_ids",
+            attribute = {"polyhedron": "hidden_polyhedron_orbit_ids",
                          "block": "shown_block_ids", "ring": "shown_ring_ids"}[kind]
             values = getattr(visual, attribute)
             add = visible if kind in {"block", "ring"} else not visible
@@ -1237,8 +1247,8 @@ class SitesPanel(QWidget):
         key = self._key(self.atom_table, item.row())
         visible = item.checkState() == Qt.CheckState.Checked
         if hasattr(self._document.structure, "atomic_view"):
-            hidden = self._document.visual.hidden_atom_orbit_ids
-            hidden.discard(key) if visible else hidden.add(key)
+            from craft.presentation.atom_state import set_atom_visibility
+            set_atom_visibility(self._document, key, visible)
             self.state_changed.emit()
             return
         hidden = self._document.visual.hidden_atom_indices

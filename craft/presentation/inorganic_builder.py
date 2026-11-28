@@ -62,10 +62,11 @@ def _composition_label(site: "IndependentSite") -> str:
     )
 
 
-def _site_color(site: "IndependentSite") -> str:
+def _site_color(site: "IndependentSite", palette=None) -> str:
+    colors = {**ELEMENT_COLORS, **(palette or {})}
     weighted = tuple(
         (
-            ELEMENT_COLORS.get(_component_symbol(component), "#aab4c0"),
+            colors.get(_component_symbol(component), "#aab4c0"),
             _component_occupancy(component),
         )
         for component in site.components
@@ -84,7 +85,7 @@ def _site_color(site: "IndependentSite") -> str:
     return "#" + "".join(f"{channel:02x}" for channel in channels)
 
 
-def _build_atom_orbits(structure) -> tuple[AtomOrbitView, ...]:
+def _build_atom_orbits(structure, palette=None) -> tuple[AtomOrbitView, ...]:
     expanded_by_site: dict[str, list[str]] = defaultdict(list)
     for atom in structure.atomic_view().atoms:
         expanded_by_site[atom.source_site_id].append(atom.id)
@@ -94,7 +95,7 @@ def _build_atom_orbits(structure) -> tuple[AtomOrbitView, ...]:
             label=site.label,
             composition_label=_composition_label(site),
             atom_ids=tuple(expanded_by_site.get(site.id, ())),
-            default_color=_site_color(site),
+            default_color=_site_color(site, palette),
         )
         for site in structure.sites
     )
@@ -138,7 +139,7 @@ def _enum_value(value: object) -> str:
     return str(getattr(value, "value", value))
 
 
-def _build_polyhedron_orbits(structure, result, contacts=None, units=None) -> tuple[PolyhedronOrbitView, ...]:
+def _build_polyhedron_orbits(structure, result, contacts=None, units=None, palette=None) -> tuple[PolyhedronOrbitView, ...]:
     if result is None:
         return ()
     sites = {site.id: site for site in structure.sites}
@@ -177,7 +178,7 @@ def _build_polyhedron_orbits(structure, result, contacts=None, units=None) -> tu
             polyhedron_ids=tuple(item.polyhedron_id for item in orbit.polyhedra),
             coordination_number=representative.coordination_number,
             face_signature=representative.face_signature,
-            default_color=_site_color(site),
+            default_color=_site_color(site, palette),
             source_site_id=site.id,
             source_shell_id=representative.source_shell_orbit_id or "",
             ligand_site_counts=tuple(sorted(ligand_counts.items())),
@@ -280,6 +281,7 @@ def build_inorganic_presentation(document: "StructureDocument") -> InorganicPres
     """Project the currently installed native results without scientific inference."""
 
     structure = document.structure
+    palette = document.visual.element_colors
     contacts = _slot_result(document.scientific.crystal_chemistry)
     polyhedra = _slot_result(document.scientific.polyhedra)
     representation = _slot_result(document.scientific.representation)
@@ -292,9 +294,9 @@ def build_inorganic_presentation(document: "StructureDocument") -> InorganicPres
     return InorganicPresentation(
         structure_id=structure.id or document.id,
         structure_name=structure.name,
-        atom_orbits=_build_atom_orbits(structure),
+        atom_orbits=_build_atom_orbits(structure, palette),
         contact_orbits=_build_contact_orbits(structure, contacts, document.contact_presentation),
-        polyhedron_orbits=_build_polyhedron_orbits(structure, polyhedra, contacts, units),
+        polyhedron_orbits=_build_polyhedron_orbits(structure, polyhedra, contacts, units, palette),
         structural_blocks=block_rows,
         rings=_build_rings(rings),
         topology_families=_build_topology_families(connectivity, block_rows),

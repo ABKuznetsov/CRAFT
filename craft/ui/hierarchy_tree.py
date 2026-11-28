@@ -257,6 +257,8 @@ class HierarchyTree(QTreeWidget):
 
     @staticmethod
     def _document_name(document: StructureDocument) -> str:
+        if getattr(document.source, 'display_name_override', None):
+            return document.display_name
         if hasattr(document.structure, "atomic_view"):
             return document.structure.name
         return document.display_name
@@ -269,6 +271,10 @@ class HierarchyTree(QTreeWidget):
         crystal_data.addChild(self._group(
             document.id, "category", f"Atoms ({len(view.atom_orbits)})", object_id="atoms", table_category="atoms"
         ))
+        vacancies = self._group(document.id, "category", f"Vacancies ({len(document.visual.vacancy_markers)})",
+                                object_id="vacancies", table_category="vacancies")
+        vacancies.setToolTip(0, "User-declared vacancy positions. Edit the table below or use Structure → Add vacancy.")
+        crystal_data.addChild(vacancies)
         primary_bonds = tuple(row for row in view.contact_orbits if row.classification == "primary")
         bonds = self._group(
             document.id,

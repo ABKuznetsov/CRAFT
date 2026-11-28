@@ -1,6 +1,7 @@
 """Describe captured native subjects; does not classify or calculate geometry."""
 from craft.analysis.reporting.composer import FigureNarrative
 from craft.presentation.crystal_layers import component_key, coordination_group_label, layer_options
+from craft.presentation.coordination_rows import group_polyhedron_rows
 
 
 def _coordination(family, counts):
@@ -92,18 +93,32 @@ def describe_view(document, manifest):
             tables.append("atomic_sites")
         elif option is not None and option.kind == "polyhedra" or kind == "polyhedron-orbit":
             members = set(option.polyhedron_orbit_ids) if option is not None else {identifier}
-            rows = tuple(row for row in view.polyhedron_orbits if row.polyhedron_orbit_id in members) if view is not None else ()
+            group = next((group for group in groups if group.subsystem is not None and option is not None
+                          and group.subsystem.representation.representation_id == option.representation_id), None)
+            source_rows = (group_polyhedron_rows(document,group,view) if group is not None
+                           else view.polyhedron_orbits if view is not None else ())
+            rows = tuple(row for row in source_rows if row.polyhedron_orbit_id in members)
             label = option.label if option is not None else ", ".join(row.label for row in rows)
             labels.append(label)
             statements.append(f"Coordination polyhedra are highlighted: {label}.")
             if rows:
                 statements.append("Coordination numbers: " + ", ".join(f"{row.label}: {row.coordination_number}" for row in rows) + ".")
+            if group is not None:
+                shells = {row.source_shell_id for row in rows}
+                environments = tuple(e for e in group.environments if e.shell_orbit_id in shells)
+                if any(e.coordination_partition for e in environments):
+                    statements.append("Outer neighbours belong to the explicitly selected alternative shell.")
+                if any(e.status != "supported" for e in environments):
+                    statements.append("The selected coordination environments are conditional on the average structural model.")
             roles.append("polyhedra")
             tables.extend(("coordination", "polyhedra", "bond_lengths"))
         else:
             labels.append(option.label if option is not None else "Selected structure objects")
             statements.append("The selected objects of the structural model are shown; their display settings are saved with the figure.")
             roles.append("detail")
+        if kind == "crystal-layer" and f"report.partial_crystal_layer:{identifier}" in getattr(manifest,"diagnostics",()):
+            labels[-1] = "Partial view: " + labels[-1]
+            statements.append("Only the visible part of the selected motif is shown; some constituents are hidden in this view.")
     if not statements:
         name = document.display_name
         labels = [f"Structure overview of {name}"]

@@ -110,6 +110,11 @@ class MorphologyViewer(QWidget):
     def set_structure_name(self, name: str) -> None:
         self.structure_name = str(name).strip() or "Morphology"
 
+    def closeEvent(self, event):
+        self.plotter._suppress_rendering = True
+        self.plotter.close()
+        super().closeEvent(event)
+
     def set_model(
         self,
         model: MorphologyModel,

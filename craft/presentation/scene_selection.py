@@ -5,7 +5,7 @@ from __future__ import annotations
 from craft.core.visualization import VisibilityState
 from craft.presentation.inorganic import InorganicPresentation
 from craft.presentation.inorganic_scene import InorganicSceneData
-from craft.presentation.organic_scene import OrganicSceneData
+from craft.presentation.organic_scene import OrganicContactSceneSegment, OrganicSceneData
 
 
 def native_isolation_state(
@@ -35,6 +35,26 @@ def native_isolation_state(
     if kind == "atom" and object_id in atom_sites:
         state.hidden_atom_orbit_ids = atom_sites - {object_id}
     elif kind in {"bond", "contact"} and object_id in contact_ids:
+        selected = tuple(contact for contact in contacts if contact.contact_orbit_id == object_id)
+        if not selected:
+            return None
+        kept_keys = set()
+        for contact in selected:
+            if isinstance(contact, OrganicContactSceneSegment):
+                # These records currently carry atom IDs without cell translations.
+                kept_keys.update((atom.atom_id, atom.cell_translation) for atom in scene.atoms
+                                 if atom.atom_id in {contact.first_atom_id, contact.second_atom_id})
+            else:
+                kept_keys.update(((contact.first_atom_id, contact.first_translation),
+                                  (contact.second_atom_id, contact.second_translation)))
+        kept_sites = {atom.source_site_id for atom in scene.atoms
+                      if (atom.atom_id, atom.cell_translation) in kept_keys}
+        state.hidden_atom_orbit_ids = atom_sites - kept_sites
+        state.hidden_atom_instance_keys = {
+            (atom.atom_id, atom.cell_translation) for atom in scene.atoms
+            if atom.source_site_id in kept_sites
+            and (atom.atom_id, atom.cell_translation) not in kept_keys
+        }
         state.hidden_contact_orbit_ids = contact_ids - {object_id}
     elif kind == "polyhedron" and object_id in polyhedron_ids:
         row = presentation.polyhedron_orbit(object_id)

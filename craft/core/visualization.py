@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 
 from craft.analysis.hierarchy import HierarchyLevel
+from craft.core.vacancies import VacancyMarker
 
 
 def copy_visual_value(value: object) -> object:
@@ -21,6 +22,7 @@ def copy_visual_value(value: object) -> object:
 
 @dataclass(slots=True)
 class VisibilityState:
+    hidden_vacancy_ids: set[str] = field(default_factory=set)
     hidden_atom_indices: set[int] = field(default_factory=set)
     hidden_atom_orbit_ids: set[str] = field(default_factory=set)
     hidden_atom_instance_keys: set[tuple[str, tuple[int, int, int]]] = field(default_factory=set)
@@ -68,6 +70,8 @@ class CrystalLayerStyle:
 
 @dataclass(slots=True)
 class VisualizationState(VisibilityState):
+    vacancy_markers: tuple[VacancyMarker, ...] = ()
+    element_colors: dict[str, str] = field(default_factory=dict)
     level: HierarchyLevel = HierarchyLevel.SITES
     organic_active_view: str | None = None
     organic_active_object_id: str | None = None

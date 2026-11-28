@@ -27,7 +27,7 @@ class CoordinationBoundary:
         return sum(self.coordination_partition)
 
 
-def native_boundary_variants(contacts, centre_unit_ids, polyhedra, units, analyzer):
+def native_boundary_variants(contacts, centre_unit_ids, polyhedra, units, analyzer, *, conditional_shell_ids=frozenset()):
     """Select existing native supersets; delegate all geometry and sharing.
 
     Each model changes one environment and keeps other selected shells fixed.
@@ -82,7 +82,8 @@ def native_boundary_variants(contacts, centre_unit_ids, polyhedra, units, analyz
                 shell.shell_orbit_id,alternative.alternative_id,
                 (shell.selected.geometric_CN,alternative.geometric_CN-shell.selected.geometric_CN),
                 distance_range(inner),distance_range(outer),tuple(sorted(counts.items())),sharing.graph,
-                any(incidences[key].effective_neighbor_occupancy != 1 for key in alternative.primary_incidence_ids),
+                shell.shell_orbit_id in conditional_shell_ids
+                or any(incidences[key].effective_neighbor_occupancy != 1 for key in alternative.primary_incidence_ids),
             ))
         result[shell.shell_orbit_id] = tuple(variants)
     return result

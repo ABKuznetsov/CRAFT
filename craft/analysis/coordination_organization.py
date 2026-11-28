@@ -175,7 +175,10 @@ def classify_coordination_organization(structure, contacts, polyhedra, units, gr
     attachment_analysis,attachments = analyze_anion_attachment(
         contacts,polyhedra,units,features,classification,analyzer,
     )
-    boundaries = native_boundary_variants(contacts,tuple(f.unit_orbit_id for f in selected_cations),polyhedra,units,analyzer)
+    boundaries = native_boundary_variants(
+        contacts,tuple(f.unit_orbit_id for f in selected_cations),polyhedra,units,analyzer,
+        conditional_shell_ids=frozenset(f.shell_orbit_id for f in selected_cations if f.status != 'supported'),
+    )
     boundary_shell_ids = frozenset(key for key,variants in boundaries.items() if variants)
     poly_by_shell = {o.representative.source_shell_orbit_id:o.representative for o in polyhedra.polyhedron_orbits}
     environments = tuple(ClassEnvironment(

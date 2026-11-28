@@ -18,6 +18,8 @@ _DOCUMENT_FIELDS = frozenset({
 })
 _VIEWER_FIELDS = tuple(item.name for item in fields(VisualizationState) if item.name not in _DOCUMENT_FIELDS)
 _RENDER_OPTIONS = (
+    'topology_nodes',
+    'topology_node_scale',
     "show_atoms", "show_bonds", "show_polyhedra", "show_cell", "show_axes",
     "show_legend", "show_labels", "color_by", "render_style", "polyhedron_opacity",
     "radius_model", "atom_scale", "bond_radius", "bond_style", "show_centers",

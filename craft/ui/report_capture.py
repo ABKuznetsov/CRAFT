@@ -152,11 +152,15 @@ def _visible_refs(document, viewer) -> tuple[str, ...]:
         scene = getattr(viewer, "native_scene", None)
         if scene is not None:
             from craft.presentation.inorganic_scene import visible_atoms, visible_polyhedra
+            from craft.presentation.crystal_layers import visible_crystal_layer, crystal_layer_has_geometry
             from craft.ui.viewer import _native_layer_plan
             plan = _native_layer_plan(viewer)
             styles = getattr(viewer, "crystal_layers", {})
+            visible_layers = tuple((styles[layer.key],visible_crystal_layer(layer,styles[layer.key],viewer))
+                                   for layer in scene.crystal_layers
+                                   if layer.key in styles and styles[layer.key].visible)
             layer_mode = bool(getattr(viewer, "crystal_layers_enabled", False) and any(
-                layer.key in styles and styles[layer.key].visible for layer in scene.crystal_layers))
+                crystal_layer_has_geometry(layer,style) for style,layer in visible_layers))
             atoms = visible_atoms(scene, viewer, include_auto_hidden=plan.blocks and not layer_mode)
             atom_keys = {(a.atom_id, a.cell_translation) for a in atoms}
             refs = []
@@ -174,17 +178,8 @@ def _visible_refs(document, viewer) -> tuple[str, ...]:
                 refs.extend(f"ring:{key}" for key in sorted(viewer.shown_ring_ids))
                 refs.extend(f"block:{key}" for key in sorted(viewer.shown_block_ids - hidden_blocks))
             if layer_mode:
-                from craft.presentation.crystal_layers import layer_member_hidden
-                styles = getattr(viewer, "crystal_layers", {})
-                for layer in scene.crystal_layers:
-                    style = styles.get(layer.key)
-                    if style is None or not style.visible:
-                        continue
-                    polyhedra = tuple(p for p in layer.polyhedra
-                                      if p.polyhedron_orbit_id not in viewer.hidden_polyhedron_orbit_ids
-                                      and not layer_member_hidden(layer, style, p))
-                    if (polyhedra or any(site not in viewer.hidden_atom_orbit_ids for _, site in layer.atoms)
-                            or style.representation == "lines" and layer.segments):
+                for style,layer in visible_layers:
+                    if crystal_layer_has_geometry(layer,style):
                         refs.append(f"crystal-layer:{layer.key}")
         return tuple(dict.fromkeys(refs))
     refs: list[str] = []
@@ -264,6 +259,25 @@ def _selected_ref(document, viewer, selected=None) -> tuple[str, ...]:
     return (ref,) if ref and ref in _available_refs(document) else ()
 
 
+def _partial_layer_diagnostics(viewer, visible):
+    if not getattr(viewer, "crystal_layers_enabled", False):
+        return ()
+    from craft.presentation.crystal_layers import visible_crystal_layer
+    diagnostics = []
+    styles = getattr(viewer, "crystal_layers", {})
+    for layer in getattr(getattr(viewer, "native_scene", None), "crystal_layers", ()):
+        if f"crystal-layer:{layer.key}" not in visible:
+            continue
+        style = styles.get(layer.key)
+        if style is None or not style.visible:
+            continue
+        shown = visible_crystal_layer(layer,style,viewer)
+        if (len(shown.polyhedra),len(shown.segments),len(shown.atoms)) != (
+                len(layer.polyhedra),len(layer.segments),len(layer.atoms)):
+            diagnostics.append(f"report.partial_crystal_layer:{layer.key}")
+    return tuple(diagnostics)
+
+
 def current_scene_manifest(document, viewer, *, label_mode: LabelMode, selected_object=None) -> SceneManifest:
     """Describe the current scene without redrawing or mutating it."""
     visible = _visible_refs(document, viewer)
@@ -309,6 +323,7 @@ def current_scene_manifest(document, viewer, *, label_mode: LabelMode, selected_
                         ("include_expanded_grid", scene_key[4])) if scene_key is not None else (),
         scene_kind="organic:" + organic.mode.value if organic is not None else "structure",
         scene_object_ref=str(document.visual.organic_active_object_id or "") if organic is not None else "",
+        diagnostics=_partial_layer_diagnostics(viewer,set(visible)),
     )
 
 

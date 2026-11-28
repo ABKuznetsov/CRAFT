@@ -1,10 +1,13 @@
 """Restore project view controls without triggering selection or analysis actions."""
 
+from copy import deepcopy
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QAbstractButton, QComboBox
 
 
 _CONTROLS = (
+    'topology_node_combo',
+    'topology_node_size_slider',
     "render_style_combo", "radius_combo", "color_combo", "bond_style_combo",
     "cell_check", "periodic_grid_check", "axes_check", "cell_dimensions_check",
     "labels_check", "boundary_atoms_check", "split_occupancy_check", "vacancy_sector_check",
@@ -45,6 +48,16 @@ def capture_project_view(window):
             "parallel_scale": camera.parallel_scale, "view_angle": camera.view_angle,
         }
     return result
+
+
+def capture_project_workspace(window):
+    """Persist the current view plus detached settings for every open document."""
+    current = capture_project_view(window)
+    saved = {key: deepcopy(value) for key, value in getattr(window, '_document_views', {}).items()
+             if key in window.collection.documents}
+    if window.active_document_id in window.collection.documents:
+        saved[window.active_document_id] = deepcopy(current)
+    return {**current, 'document_views': saved}
 
 
 def restore_project_controls(window, settings):
