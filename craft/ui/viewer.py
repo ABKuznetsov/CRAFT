@@ -608,7 +608,7 @@ class StructureViewer(QWidget):
         self.show_labels = False
         self.split_mixed_occupancies = True
         self.show_vacancy_sectors = True
-        self.topology_nodes = 'sites'
+        self.topology_nodes = 'polyhedra'
         self.topology_node_scale = 1.75
         self.show_connector_labels = False
         self.show_legend = False
@@ -1207,7 +1207,7 @@ class StructureViewer(QWidget):
         mesh = pv.PolyData(points, faces=faces.ravel())
         actor = self.plotter.add_mesh(mesh, color=self.element_colors.get('__vacancy__', '#586172'),
             lighting=False, show_edges=True, edge_color='white', line_width=1.4,
-            pickable=False, name='topology:partial-ligand-occupancy')
+            pickable=False, render=False, name='topology:partial-ligand-occupancy')
         self._occupancy_glyphs.watch_squares(self.plotter.camera, actor.mapper.dataset, markers)
 
     def closeEvent(self, event):
@@ -1859,21 +1859,9 @@ class StructureViewer(QWidget):
             self.plotter.render()
             return
 
-        def point_key(point) -> tuple[int, int, int]:
-            return tuple(int(round(float(value) * 1_000_000)) for value in point)
-
-        centers: dict[str, tuple[float, float, float]] = {}
-        vertex_keys: dict[str, frozenset[tuple[int, int, int]]] = {}
-        for mesh in polyhedra:
-            center_atom = atom_by_key.get((mesh.center_atom_id, mesh.center_translation))
-            if center_atom is None:
-                continue
-            center = np.asarray(center_atom.cartesian, dtype=float)
-            centers[mesh.polyhedron_id] = tuple(float(value) for value in center)
-            vertex_keys[mesh.polyhedron_id] = frozenset(
-                point_key(center + np.asarray(vertex, dtype=float))
-                for vertex in mesh.local_vertices
-            )
+        centers = {mesh.polyhedron_id: atom_by_key[mesh.center_atom_id, mesh.center_translation].cartesian
+                   for mesh in polyhedra if (mesh.center_atom_id, mesh.center_translation) in atom_by_key}
+        detail = detail_level_for_atom_count(len(centers))
 
         if self.show_cell:
             for cell_index, (start, end) in enumerate(scene.unit_cell_edges):
@@ -1882,52 +1870,39 @@ class StructureViewer(QWidget):
                     color="#9aa5b1",
                     line_width=1.0,
                     opacity=0.46,
+                    render=False,
                     name=f"native-topology:cell:{cell_index}",
                 )
 
         legend = []
-        edge_index = 0
-        for first_index, first_mesh in enumerate(polyhedra):
-            if first_mesh.polyhedron_id not in centers:
-                continue
-            for second_mesh in polyhedra[first_index + 1:]:
-                if second_mesh.polyhedron_id not in centers:
+        if self.show_bonds:
+            from craft.presentation.polyhedron_topology import polyhedron_topology_edges
+
+            styles = {
+                "shared_vertex": ("Shared corner", "#1683c7", .025),
+                "shared_edge": ("Shared edge", "#e58a18", .040),
+                "shared_face": ("Shared face", "#d84b40", .055),
+            }
+            connections = polyhedron_topology_edges(
+                getattr(self, "_document", None),
+                tuple(mesh for mesh in polyhedra if mesh.polyhedron_id in centers),
+            )
+            cylinders = {kind: [] for kind in styles}
+            for index, connection in enumerate(connections):
+                start, end = centers[connection.first_id], centers[connection.second_id]
+                width = styles[connection.kind][2]
+                cylinders[connection.kind].append(CylinderInstance(start, end, width, index))
+            for kind, instances in cylinders.items():
+                if not instances:
                     continue
-                shared_count = len(
-                    vertex_keys[first_mesh.polyhedron_id]
-                    & vertex_keys[second_mesh.polyhedron_id]
-                )
-                if shared_count <= 0:
+                edge = build_cylinder_batch(instances, detail)
+                if edge is None:
                     continue
-                if shared_count == 1:
-                    kind, color, width = "corner", "#1683c7", 0.025
-                elif shared_count == 2:
-                    kind, color, width = "edge", "#e58a18", 0.040
-                else:
-                    kind, color, width = "face", "#d84b40", 0.055
-                edge = pv.Line(
-                    centers[first_mesh.polyhedron_id],
-                    centers[second_mesh.polyhedron_id],
-                ).tube(
-                    radius=width,
-                    n_sides=12,
-                )
-                edge.cell_data["source_index"] = np.full(
-                    edge.n_cells, edge_index, dtype=np.int64
-                )
+                label, color, _ = styles[kind]
                 _tag_pick_kind(edge, PICK_NET_EDGE)
-                self.plotter.add_mesh(
-                    edge,
-                    color=color,
-                    smooth_shading=True,
-                    opacity=0.92,
-                    name=(
-                        f"native-topology:edge:{first_mesh.polyhedron_id}:"
-                        f"{second_mesh.polyhedron_id}"
-                    ),
-                )
-                legend.append((kind, color, kind))
-                edge_index += 1
+                self.plotter.add_mesh(edge, color=color, smooth_shading=True, opacity=.92,
+                    render=False, name=f"native-topology:edge:{kind}")
+                legend.append((label, color, kind))
 
         label_points: list[tuple[float, float, float]] = []
         label_text: list[str] = []
@@ -1935,6 +1910,10 @@ class StructureViewer(QWidget):
             row.polyhedron_orbit_id: row
             for row in presentation.polyhedron_orbits
         }
+        from craft.presentation.polyhedron_topology import topology_node_colors
+        from craft.presentation.site_topology import has_partial_ligands
+        node_colors = topology_node_colors(polyhedron_rows.values(), self.polyhedron_orbit_colors)
+        regular_nodes = []
         occupancy_nodes = []
         environment_markers = {}
         node_radius = .30 * self.topology_node_scale
@@ -1942,51 +1921,28 @@ class StructureViewer(QWidget):
             center = centers.get(polyhedron_mesh.polyhedron_id)
             if center is None:
                 continue
-            point = np.asarray(center, dtype=float)
-            from craft.presentation.site_topology import has_partial_ligands
             if has_partial_ligands(polyhedron_mesh):
-                environment_markers[polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation] = (center,node_radius)
+                environment_markers[polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation] = (center, node_radius)
             polyhedron = polyhedron_rows.get(polyhedron_mesh.polyhedron_orbit_id)
-            color = self.polyhedron_orbit_colors.get(
-                polyhedron_mesh.polyhedron_orbit_id,
-                polyhedron.default_color if polyhedron is not None else "#778899",
-            )
+            color = node_colors.get(polyhedron_mesh.polyhedron_orbit_id, "#778899")
             node_label = (
                 polyhedron.label.rsplit(" — ", 1)[-1]
                 if polyhedron is not None
                 else "coordination polyhedron"
             )
-            center_atom = atom_by_key.get((polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation))
-            composition = center_atom.composition if center_atom is not None else ()
-            if composition and (len(composition)>1 or sum(w for _,w in composition)<1-1e-8):
-                regular = []
-                StructureViewer._append_native_sphere(self, regular, occupancy_nodes, color,
-                    SphereInstance(tuple(point),node_radius,node_index), composition, center_atom.source_site_id)
-                if not regular:
-                    legend.append((node_label,color,node_label))
-                    label_points.append(tuple(point));label_text.append(node_label)
-                    continue
-            mesh = pv.Sphere(
-                radius=node_radius,
-                center=point,
-                theta_resolution=24,
-                phi_resolution=24,
-            )
-            mesh.cell_data["source_index"] = np.full(
-                mesh.n_cells, node_index, dtype=np.int64
-            )
-            _tag_pick_kind(mesh, PICK_NET_NODE)
-            self.plotter.add_mesh(
-                mesh,
-                color=color,
-                smooth_shading=True,
-                name=f"native-topology:node:{polyhedron_mesh.polyhedron_id}",
-            )
+            center_atom = atom_by_key[polyhedron_mesh.center_atom_id, polyhedron_mesh.center_translation]
+            self._append_native_sphere(regular_nodes, occupancy_nodes, color,
+                SphereInstance(center, node_radius, node_index), center_atom.composition, center_atom.source_site_id)
             legend.append((node_label, color, polyhedron.label.split(" — ", 1)[0] if polyhedron is not None else node_label))
-            label_points.append(tuple(float(value) for value in point))
+            label_points.append(center)
             label_text.append(polyhedron.label if polyhedron is not None else node_label)
-        if occupancy_nodes:
-            self._add_occupancy_spheres(occupancy_nodes, 'high', pick_kind=PICK_NET_NODE)
+        for color, instances in group_spheres_by_material(regular_nodes).items():
+            mesh = build_sphere_batch(instances, detail)
+            if mesh is not None:
+                _tag_pick_kind(mesh, PICK_NET_NODE)
+                self.plotter.add_mesh(mesh, color=color, smooth_shading=True,
+                    render=False, name=f"native-topology:node:{color}")
+        self._add_occupancy_spheres(occupancy_nodes, detail, pick_kind=PICK_NET_NODE, render=False)
         self._add_environment_squares(tuple(environment_markers.values()))
         if getattr(self, "show_labels", False):
             self.plotter.add_point_labels(

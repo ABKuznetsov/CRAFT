@@ -461,9 +461,11 @@ class MainWindow(QMainWindow):
         self.representation_combo.currentIndexChanged.connect(self._representation_changed)
         general_form.addRow("Hierarchy level", self.representation_combo)
         self.topology_node_combo = QComboBox()
-        self.topology_node_combo.addItem('Atomic positions', 'sites')
         self.topology_node_combo.addItem('Polyhedron centres', 'polyhedra')
-        self.topology_node_combo.setToolTip('Atomic positions retain mixed and partial occupancies. Vacancy markers do not create chemical bonds.')
+        self.topology_node_combo.addItem('Atomic positions', 'sites')
+        self.topology_node_combo.setToolTip(
+            'Polyhedron centres show shared corners, edges and faces. Atomic positions show atoms and contacts.'
+        )
         self.topology_node_combo.currentIndexChanged.connect(self._visualization_changed)
         general_form.addRow('Topology nodes', self.topology_node_combo)
         self.topology_node_size_slider = QSlider(Qt.Orientation.Horizontal)
@@ -1504,13 +1506,26 @@ class MainWindow(QMainWindow):
             "(CrIStMa series contract unavailable)"
         )
 
-    def _refresh_models(self) -> None:
+    def _refresh_models(self, *, defer_report: bool = False) -> None:
         document = self.collection.documents.get(self.active_document_id or "")
         MainWindow._sync_interpretation_card(self)
         self._fill_cell()
         self._fill_dashboard()
         self._fill_dynamics()
         self._fill_output()
+        self.analysis_report = None
+        if not defer_report or self.comparison_mode_stack.currentWidget() is self.analysis_workspace:
+            MainWindow._ensure_analysis_report(self)
+        if not defer_report or not self.object_tree.shows_collection(self.collection):
+            self._fill_hierarchy_tree()
+        if document is not None:
+            self.sites_panel.set_document(document)
+
+    def _ensure_analysis_report(self):
+        report = getattr(self, "analysis_report", None)
+        if report is not None or self.structure is None:
+            return report
+        document = self.collection.documents.get(self.active_document_id or "")
         inorganic_document = (
             document
             if document is not None
@@ -1520,12 +1535,16 @@ class MainWindow(QMainWindow):
             )
             else None
         )
-        self.analysis_report = StructureReportBuilder(
-            self.structure,
-            hierarchy=self.hierarchy,
-            organic_presentation=(document.organic_presentation() if document is not None else None),
-            inorganic_document=inorganic_document,
-        ).build()
+        cache = document.descriptor_cache if document is not None else {}
+        key = ("analysis-workspace-report", id(getattr(document, "scientific", None)), id(self.hierarchy))
+        if key not in cache:
+            cache[key] = StructureReportBuilder(
+                self.structure,
+                hierarchy=self.hierarchy,
+                organic_presentation=(document.organic_presentation() if document is not None else None),
+                inorganic_document=inorganic_document,
+            ).build()
+        self.analysis_report = cache[key]
         if document is not None:
             draft = ensure_report_draft(document, self.analysis_report)
             if document.report_draft is not None:
@@ -1533,9 +1552,7 @@ class MainWindow(QMainWindow):
             self.analysis_workspace.set_report(self.analysis_report, draft)
         else:
             self.analysis_workspace.set_report(self.analysis_report)
-        self._fill_hierarchy_tree()
-        if document is not None:
-            self.sites_panel.set_document(document)
+        return self.analysis_report
 
     def show_analysis_workspace(self) -> None:
         if self.structure is None:
@@ -1553,7 +1570,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("3D structure workspace")
 
     def export_analysis_csv(self, table_id: str | None = None) -> None:
-        report = getattr(self, "analysis_report", None)
+        report = MainWindow._ensure_analysis_report(self)
         if report is None:
             QMessageBox.information(self, "Export analysis", "Open a CIF structure first.")
             return
@@ -1580,7 +1597,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Cannot export table", str(error))
 
     def export_analysis_json(self) -> None:
-        report = getattr(self, "analysis_report", None)
+        report = MainWindow._ensure_analysis_report(self)
         if report is None:
             QMessageBox.information(self, "Export analysis", "Open a CIF structure first.")
             return
@@ -1608,7 +1625,7 @@ class MainWindow(QMainWindow):
 
     def _export_composed_report(self, format: str) -> None:
         document = self.collection.documents.get(self.active_document_id or "")
-        if document is None or self.analysis_report is None:
+        if document is None or MainWindow._ensure_analysis_report(self) is None:
             self.statusBar().showMessage("Open a structure before exporting a report")
             return
         draft = document.report_draft or self.analysis_workspace.draft or ensure_report_draft(document, self.analysis_report)
@@ -1807,8 +1824,8 @@ class MainWindow(QMainWindow):
         update_actions = getattr(self, "_update_morphology_actions", None)
         if update_actions is not None:
             update_actions()
-        self._rebuild_scene(reset_camera=True)
-        self._refresh_models()
+        self._rebuild_scene(reset_camera=saved_view is None)
+        self._refresh_models(defer_report=True)
         if saved_view is not None:
             restore_project_camera(self, saved_view)
         if self.comparison_mode_stack.currentWidget() is self.morphology_workspace:
@@ -3200,6 +3217,7 @@ class MainWindow(QMainWindow):
         if self.structure is None:
             self.statusBar().showMessage("Open a CIF structure before opening the report")
             return
+        MainWindow._ensure_analysis_report(self)
         self.central_stack.setCurrentWidget(self.structure_workspace)
         self._set_comparison_tabs_visible(False)
         self.comparison_mode_stack.setCurrentWidget(self.analysis_workspace)
@@ -3238,7 +3256,7 @@ class MainWindow(QMainWindow):
         if document is None:
             self.statusBar().showMessage("Open a structure before taking a report snapshot")
             return
-        if getattr(self, "analysis_report", None) is None:
+        if MainWindow._ensure_analysis_report(self) is None:
             self.statusBar().showMessage("The active structure report is still loading")
             return
         from craft.analysis.reporting.automatic import append_report_view
@@ -3264,7 +3282,7 @@ class MainWindow(QMainWindow):
 
     def _standard_overview_for_report(self, label_mode: str) -> None:
         document = self.collection.documents.get(self.active_document_id or "")
-        if document is None:
+        if document is None or MainWindow._ensure_analysis_report(self) is None:
             return
         manifest = standard_overview_manifest(
             document,

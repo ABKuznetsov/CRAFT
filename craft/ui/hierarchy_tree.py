@@ -92,6 +92,13 @@ class HierarchyTree(QTreeWidget):
         finally:
             self._updating = False
 
+    def shows_collection(self, collection: StructureCollection) -> bool:
+        """Keep the existing tree, including expanded branches, on a view switch."""
+        return self._collection is collection and tuple(
+            self.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole)[0]
+            for index in range(self.topLevelItemCount())
+        ) == tuple(collection.order)
+
     def _document_root(self, document: StructureDocument) -> QTreeWidgetItem:
         root = QTreeWidgetItem([""])
         root.setData(0, Qt.ItemDataRole.UserRole, (document.id, "structure", document.id))

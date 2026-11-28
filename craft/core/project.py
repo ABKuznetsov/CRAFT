@@ -1,4 +1,4 @@
-"""Portable CRAFT projects: embedded input and presentation, without result caches."""
+"""Portable CRAFT projects with embedded inputs and optional analysis caches."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from craft.core.reference_data_warmup import ensure_cristma_reference_data
 from craft.core.structure_source import LoadedStructure, StructureSourceContext
 from craft.core.visualization import CrystalLayerStyle, VisualizationState
 from craft.core.vacancies import VacancyMarker
+from craft.core.project_analysis_cache import encode_analysis, restore_analysis
 from craft.analysis.reporting.composer import (
     CameraStateRecord, FigureKind, FigureNarrative, LabelMode, ReportDraft,
     ReportFigure, ReportReference, SceneManifest,
@@ -140,7 +141,7 @@ def _document_payload(document):
             path = Path(folder) / "morphology.json"
             save_morphology_state(path, document.legacy_projection, document.morphology_state)
             morphology = json.loads(path.read_text(encoding="utf-8"))
-    return {
+    payload = {
         "id": document.id, "name": document.display_name,
         "structure_id": document.structure.id,
         "source": {"path": str(source.source_path), "identity": source.source_identity,
@@ -152,6 +153,14 @@ def _document_payload(document):
         "visual": _encode(document.visual), "morphology": morphology,
         "report_draft": _encode(document.report_draft),
     }
+    cached = encode_analysis(document, _analysis_settings(payload))
+    if cached is not None:
+        payload["analysis_cache"] = cached
+    return payload
+
+
+def _analysis_settings(payload):
+    return [payload[key] for key in ("requested_profile", "inorganic_settings", "organic_settings")]
 
 
 def save_project(path, collection: StructureCollection, active_document_id: str, *, view_settings=None) -> None:
@@ -167,7 +176,11 @@ def save_project(path, collection: StructureCollection, active_document_id: str,
     }
     text = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     if len(text.encode("utf-8")) > _MAX_BYTES:
-        raise ValueError("Project exceeds the 64 MiB size limit.")
+        for document in payload["documents"]:
+            document.pop("analysis_cache", None)
+        text = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+        if len(text.encode("utf-8")) > _MAX_BYTES:
+            raise ValueError("Project exceeds the 64 MiB size limit.")
     target = Path(path)
     temporary = None
     try:
@@ -219,10 +232,11 @@ def load_project(path) -> LoadedProject:
         document.requested_profile = RequestedProfile(raw["requested_profile"])
         # Installing progressive results resets analysis-dependent visibility;
         # restore the saved presentation only after the native analysis finishes.
-        visual = document.visual
-        document.visual = VisualizationState()
-        analyze_document(document)
-        document.visual = visual
+        if not restore_analysis(document, _analysis_settings(raw), raw.get("analysis_cache")):
+            visual = document.visual
+            document.visual = VisualizationState()
+            analyze_document(document)
+            document.visual = visual
         draft = _decode(raw.get("report_draft"))
         if draft is not None and not isinstance(draft, ReportDraft):
             raise ValueError("Invalid project report draft.")
